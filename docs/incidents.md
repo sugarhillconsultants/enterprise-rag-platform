@@ -140,6 +140,28 @@ one that produced them." Fixed by removing the stray line; the branch
 now correctly constructs `FaissVectorStore` when `USE_REAL_MODELS=true`
 and `NumpyVectorStore` otherwise, with nothing overwriting it afterward.
 
+## 8. An unpinned dependency would have broken the Space on its next rebuild
+
+Found while adding `/ask` (2026-12): the new endpoint tests failed
+inside FastAPI itself, not in this code —
+`TypeError: get_logger() takes 1 positional argument but 3 ... were given`
+from `fastapi/telemetry/_asgi.py`, on every request. `app/requirements.txt`
+asked for `fastapi[standard]>=0.115.0`, so a fresh install got FastAPI
+0.165.1, whose telemetry calls OpenTelemetry's `get_logger` the old way,
+alongside `opentelemetry-api` 1.46.0, which changed it. Installing
+`opentelemetry-api<1.46` made the same tests pass, which confirmed the
+cause.
+
+The live Space was still running whatever it was last built with, so
+nothing was visibly broken. But the deploy job rebuilds the Space from
+the same requirements file on every push to `main`, so the next push of
+*any* change would have shipped a service that fails every request.
+Fixed by pinning `fastapi[standard]==0.115.6` (the version the LLM
+gateway already pins); 41/41 tests pass on Python 3.11 with it. The
+lesson matches Log Anomaly Detection Platform's `bcrypt` incident: an
+open-ended `>=` on a framework is a deploy-time surprise waiting for a
+release.
+
 ## What's confirmed, and what's still genuinely open
 
 Every finding in incidents #1-4 came from code that runs without

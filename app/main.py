@@ -30,6 +30,7 @@ import sys
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, HTTPException, Depends
+from fastapi.responses import JSONResponse
 from fastapi.security import OAuth2PasswordRequestForm
 from pydantic import BaseModel
 
@@ -42,6 +43,7 @@ from retrieval.hybrid import hybrid_search
 from retrieval.reranker import MockReranker, CrossEncoderReranker
 from eval.metrics import evaluate_retrieval
 from app.auth import authenticate_user, create_access_token, get_current_user, Token
+from app.generation import GatewayClient, GatewayError
 
 USE_REAL_MODELS = os.environ.get("USE_REAL_MODELS", "false").lower() == "true"
 EMBEDDING_DIM = 384  # all-MiniLM-L6-v2's output dimension, only used when USE_REAL_MODELS=true
@@ -80,6 +82,12 @@ def _rebuild_indexes():
 
     _vector_store.add(vectors, ids=chunk_ids)
     _bm25 = BM25().fit(texts)
+
+
+# Grounded answers through the self-hosted LLM gateway (app/generation.py).
+# None when LLM_GATEWAY_URL / LLM_GATEWAY_CLIENT_SECRET are unset: /ask then
+# returns 503 and everything else works as before.
+_gateway: GatewayClient | None = GatewayClient.from_env()
 
 
 @asynccontextmanager
@@ -216,3 +224,41 @@ def run_eval(payload: EvalRequest, current_user: str = Depends(get_current_user)
     all_relevant = [set(ids) for ids in payload.relevant_chunk_ids]
     report = evaluate_retrieval(all_retrieved, all_relevant, k_values=payload.k_values)
     return report
+
+
+class AskRequest(BaseModel):
+    query: str
+    top_k: int = 4
+    max_tokens: int = 400
+
+
+class AskResponse(BaseModel):
+    query: str
+    answer: str
+    citations: list[RetrievedChunk]
+    classification: str   # highest label among the cited chunks; decides where the prompt may go
+    served_by: str        # "self_hosted" or "anthropic", as reported by the gateway
+    route: str | None     # which gateway policy rule decided, e.g. "pin:classification:TS"
+    model: str
+    cost_usd: float | None
+    latency_ms: int | None
+
+
+@app.post("/ask", response_model=AskResponse)
+def ask(payload: AskRequest, current_user: str = Depends(get_current_user)):
+    """Retrieve, then answer from the retrieved chunks only, via the LLM gateway.
+
+    The prompt is tagged with the chunks' highest classification, so S/TS
+    context is answered by the self-hosted model only (app/generation.py)."""
+    if _gateway is None:
+        raise HTTPException(status_code=503, detail="Answer generation is not configured: set LLM_GATEWAY_URL and LLM_GATEWAY_CLIENT_SECRET")
+    retrieved = _do_query(QueryRequest(query=payload.query, top_k=payload.top_k))
+    try:
+        a = _gateway.answer(payload.query, retrieved.results, max_tokens=payload.max_tokens)
+    except GatewayError as exc:
+        headers = {"Retry-After": exc.retry_after} if exc.retry_after else None
+        return JSONResponse(status_code=exc.status, content={"detail": exc.detail}, headers=headers)
+    return AskResponse(
+        query=payload.query, answer=a.text, citations=retrieved.results, classification=a.classification,
+        served_by=a.served_by, route=a.route, model=a.model, cost_usd=a.cost_usd, latency_ms=a.latency_ms,
+    )

@@ -41,9 +41,39 @@ won't survive a Space restart, the same architectural gap
 | `ingestion/chunker.py` | Sentence-aware document chunking with overlap | **Yes** — confirmed zero data loss despite a documented packing-efficiency quirk |
 | `ingestion/embeddings.py` | TF-IDF (verified stand-in) + sentence-transformer (real) | Both **confirmed working** — sentence-transformer verified live on the deployed Space |
 | `app/main.py` | FastAPI service tying it all together | Endpoint logic verified directly (FastAPI itself not installed in dev environment) |
+| `app/generation.py` | Grounded answers (`POST /ask`) through the [self-hosted LLM gateway](https://github.com/sugarhillconsultants/self-hosted-llm-platform), tagged with the cited chunks' highest classification | **Yes** — 21 tests against a fake gateway, including the `/ask` endpoint; live run recorded in that project's Phase 4 evidence |
 | `tests/test_pipeline.py` | Formal test suite — 20 tests | **Yes, twice over**: manually verified during development (pytest unavailable in that sandbox), then confirmed passing under real `pytest` in GitHub Actions CI on first push |
 | `docs/architecture.md` | The full honest verified/unverified breakdown | — |
-| `docs/incidents.md` | 4 real findings from building and testing this project | — |
+| `docs/incidents.md` | 8 real findings from building, deploying and extending this project | — |
+
+## Answers, and where classified text may go
+
+`POST /ask` retrieves as `/query` does, then asks an LLM to answer from
+those chunks only, citing them as [1], [2]. Generation goes through the
+[self-hosted LLM gateway](https://github.com/sugarhillconsultants/self-hosted-llm-platform)
+(vLLM on EKS, with the Claude API as fallback), and each request is
+tagged with the **highest** classification among the chunks in the
+prompt:
+
+| Chunks in the prompt | Tag | Gateway policy |
+|---|---|---|
+| all `U` | `classification:U` | self-hosted model, Claude API fallback when it's cold or down |
+| any `S` or `TS` | `classification:S` / `TS` | self-hosted model **only**; waits for it to start rather than fall back; refused (403) if anything asks for the API |
+| unknown or missing label | treated as `TS` | a typo fails closed, inside the cluster |
+
+The response says which backend answered and which gateway rule decided
+(`served_by`, `route`, e.g. `pin:classification:TS`), plus its cost.
+This is a rule about where text may be **sent**, not about who may
+**read** it: clearance is still the calling system's job (see the
+docstring at the top of `app/main.py`).
+
+```bash
+export LLM_GATEWAY_URL=http://localhost:18080        # the gateway, e.g. via kubectl port-forward
+export LLM_GATEWAY_CLIENT_SECRET=...                 # RAG_PLATFORM_SECRET from that project's local/.env.eks
+# LLM_GATEWAY_CLIENT_ID defaults to rag-platform
+```
+
+Without these, `/ask` returns 503 and everything else works as before.
 
 ## Why hybrid retrieval, not just vector search
 

@@ -1,0 +1,138 @@
+"""
+app/generation.py
+
+Grounded answers through the self-hosted LLM gateway
+(github.com/sugarhillconsultants/self-hosted-llm-platform).
+
+Retrieval stays here; generation goes through the gateway, which owns the
+routing decision. Each request is tagged with the HIGHEST classification
+among the chunks placed in the prompt (U < S < TS). The gateway's policy
+pins classification:S and classification:TS to the self-hosted model, so
+classified text is never sent to a third-party API, and it refuses (403)
+if anything asks it to. Unclassified prompts may fall back to the Claude
+API when the self-hosted model is cold or down.
+
+This is a data-handling rule (where text may be SENT), not user clearance
+(who may READ it): this service still has no per-user authorization, and
+the calling system still decides what a session is cleared to see. See
+the module docstring in app/main.py.
+
+An unknown or missing label is treated as TS: the failure mode of a typo
+must be "stays in the cluster", never "goes to an API".
+"""
+
+from __future__ import annotations
+
+import os
+import time
+from dataclasses import dataclass
+
+import httpx
+
+LEVELS = ("U", "S", "TS")
+
+
+def highest_classification(labels) -> str:
+    """The most restrictive label among chunks; unknown or empty labels count as TS."""
+    worst = 0
+    for label in labels:
+        rank = LEVELS.index(label) if label in LEVELS else len(LEVELS) - 1
+        worst = max(worst, rank)
+    return LEVELS[worst]
+
+
+SYSTEM_PROMPT = (
+    "You answer questions for a security team using ONLY the numbered context passages. "
+    "Cite the passages you use as [1], [2], and so on. If the passages do not contain the "
+    "answer, say that the knowledge base does not cover it. Do not use outside knowledge."
+)
+
+
+def build_messages(question: str, chunks) -> list[dict]:
+    context = "\n\n".join(f"[{i}] ({c.chunk_id})\n{c.text}" for i, c in enumerate(chunks, 1))
+    return [
+        {"role": "system", "content": SYSTEM_PROMPT},
+        {"role": "user", "content": f"Context passages:\n\n{context}\n\nQuestion: {question}"},
+    ]
+
+
+class GatewayError(Exception):
+    """The gateway refused or failed. `status` and `retry_after` are passed on to our caller."""
+
+    def __init__(self, status: int, detail: str, retry_after: str | None = None):
+        super().__init__(detail)
+        self.status, self.detail, self.retry_after = status, detail, retry_after
+
+
+@dataclass
+class Answer:
+    text: str
+    classification: str
+    served_by: str
+    route: str | None
+    model: str
+    cost_usd: float | None
+    latency_ms: int | None
+
+
+class GatewayClient:
+    """Client-credentials JWT from the gateway's /token, cached until a minute before expiry."""
+
+    def __init__(self, base_url: str, client_id: str, client_secret: str,
+                 timeout_s: float = 900.0, transport: httpx.BaseTransport | None = None):
+        # 900 s: a classified request may wait for the self-hosted model to
+        # cold-start (~7 min on EKS) instead of falling back.
+        self._http = httpx.Client(base_url=base_url, timeout=timeout_s, transport=transport)
+        self._id, self._secret = client_id, client_secret
+        self._token: str | None = None
+        self._expires = 0.0
+
+    @classmethod
+    def from_env(cls) -> "GatewayClient | None":
+        url = os.environ.get("LLM_GATEWAY_URL")
+        secret = os.environ.get("LLM_GATEWAY_CLIENT_SECRET")
+        if not url or not secret:
+            return None
+        return cls(url, os.environ.get("LLM_GATEWAY_CLIENT_ID", "rag-platform"), secret)
+
+    def _bearer(self) -> str:
+        if not self._token or time.time() > self._expires - 60:
+            r = self._http.post("/token", json={"client_id": self._id, "client_secret": self._secret})
+            if r.status_code != 200:
+                raise GatewayError(502, f"gateway rejected rag-platform's credentials ({r.status_code})")
+            body = r.json()
+            self._token, self._expires = body["access_token"], time.time() + body.get("expires_in", 900)
+        return self._token
+
+    def answer(self, question: str, chunks, max_tokens: int = 400) -> Answer:
+        classification = highest_classification(c.visibility for c in chunks)
+        body = {
+            "messages": build_messages(question, chunks),
+            "max_tokens": max_tokens,
+            "temperature": 0.0,
+            "tags": [f"classification:{classification}", "task:rag-answer"],
+        }
+        try:
+            r = self._http.post("/v1/chat", json=body, headers={"Authorization": f"Bearer {self._bearer()}"})
+        except httpx.HTTPError as exc:
+            raise GatewayError(502, f"LLM gateway unreachable: {exc!r}") from exc
+        if r.status_code == 401:  # token revoked or secret rotated: one fresh try
+            self._token = None
+            r = self._http.post("/v1/chat", json=body, headers={"Authorization": f"Bearer {self._bearer()}"})
+        if r.status_code != 200:
+            try:
+                detail = r.json().get("detail", r.text)
+            except ValueError:
+                detail = r.text
+            status = r.status_code if r.status_code in (403, 413, 422, 429) else 502
+            raise GatewayError(status, f"LLM gateway: {detail}", r.headers.get("retry-after"))
+        d = r.json()
+        return Answer(
+            text=d["content"],
+            classification=classification,
+            served_by=d["served_by"],
+            route=d.get("route"),
+            model=d["model"],
+            cost_usd=d.get("cost_usd"),
+            latency_ms=d.get("total_latency_ms") or d.get("latency_ms"),
+        )
