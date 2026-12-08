@@ -29,6 +29,8 @@ from dataclasses import dataclass
 
 import httpx
 
+from app import tracing
+
 LEVELS = ("U", "S", "TS")
 
 
@@ -112,13 +114,21 @@ class GatewayClient:
             "temperature": 0.0,
             "tags": [f"classification:{classification}", "task:rag-answer"],
         }
-        try:
-            r = self._http.post("/v1/chat", json=body, headers={"Authorization": f"Bearer {self._bearer()}"})
-        except httpx.HTTPError as exc:
-            raise GatewayError(502, f"LLM gateway unreachable: {exc!r}") from exc
-        if r.status_code == 401:  # token revoked or secret rotated: one fresh try
-            self._token = None
-            r = self._http.post("/v1/chat", json=body, headers={"Authorization": f"Bearer {self._bearer()}"})
+        with tracing.span("generation", **{"rag.classification": classification, "rag.chunks": len(chunks)}) as s:
+            # traceparent: the gateway continues this trace (Phase 6 of the gateway).
+            try:
+                r = self._http.post("/v1/chat", json=body,
+                                    headers=tracing.inject({"Authorization": f"Bearer {self._bearer()}"}))
+            except httpx.HTTPError as exc:
+                raise GatewayError(502, f"LLM gateway unreachable: {exc!r}") from exc
+            if r.status_code == 401:  # token revoked or secret rotated: one fresh try
+                self._token = None
+                r = self._http.post("/v1/chat", json=body,
+                                    headers=tracing.inject({"Authorization": f"Bearer {self._bearer()}"}))
+            if s is not None:
+                s.set_attribute("http.response.status_code", r.status_code)
+                if r.status_code == 200:
+                    s.set_attribute("gateway.served_by", r.json().get("served_by", ""))
         if r.status_code != 200:
             try:
                 detail = r.json().get("detail", r.text)

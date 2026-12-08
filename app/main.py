@@ -43,7 +43,8 @@ from retrieval.hybrid import hybrid_search
 from retrieval.reranker import MockReranker, CrossEncoderReranker
 from eval.metrics import evaluate_retrieval
 from app.auth import authenticate_user, create_access_token, get_current_user, Token
-from app.generation import GatewayClient, GatewayError
+from app.generation import GatewayClient, GatewayError, highest_classification
+from app import tracing
 
 USE_REAL_MODELS = os.environ.get("USE_REAL_MODELS", "false").lower() == "true"
 EMBEDDING_DIM = 384  # all-MiniLM-L6-v2's output dimension, only used when USE_REAL_MODELS=true
@@ -96,6 +97,8 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="Enterprise RAG Platform — Security Knowledge Base", lifespan=lifespan)
+# Traces for /ask when OTEL_EXPORTER_OTLP_ENDPOINT is set (app/tracing.py).
+tracing.setup(app)
 
 
 class IngestRequest(BaseModel):
@@ -196,8 +199,12 @@ def _do_query(payload: QueryRequest) -> QueryResponse:
             )
             for r in reranked
         ],
-        backend="tfidf+mock" if not USE_REAL_MODELS else "sentence-transformers+cross-encoder",
+        backend=_backend_name(),
     )
+
+
+def _backend_name() -> str:
+    return "tfidf+mock" if not USE_REAL_MODELS else "sentence-transformers+cross-encoder"
 
 
 @app.post("/query", response_model=QueryResponse)
@@ -252,7 +259,11 @@ def ask(payload: AskRequest, current_user: str = Depends(get_current_user)):
     context is answered by the self-hosted model only (app/generation.py)."""
     if _gateway is None:
         raise HTTPException(status_code=503, detail="Answer generation is not configured: set LLM_GATEWAY_URL and LLM_GATEWAY_CLIENT_SECRET")
-    retrieved = _do_query(QueryRequest(query=payload.query, top_k=payload.top_k))
+    with tracing.span("retrieval", **{"rag.top_k": payload.top_k, "rag.backend": _backend_name()}) as s:
+        retrieved = _do_query(QueryRequest(query=payload.query, top_k=payload.top_k))
+        if s is not None:
+            s.set_attribute("rag.chunks", len(retrieved.results))
+            s.set_attribute("rag.classification", highest_classification(c.visibility for c in retrieved.results))
     try:
         a = _gateway.answer(payload.query, retrieved.results, max_tokens=payload.max_tokens)
     except GatewayError as exc:

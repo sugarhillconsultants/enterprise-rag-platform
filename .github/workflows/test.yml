@@ -15,7 +15,8 @@ jobs:
           python-version: "3.11"
       # Web deps too (not the heavy model libraries), so the /ask endpoint
       # tests run instead of being skipped.
-      - run: pip install numpy scikit-learn pytest httpx "fastapi[standard]==0.115.6" "python-jose[cryptography]" "passlib[bcrypt]" bcrypt==4.0.1 python-multipart
+      # OpenTelemetry too, so the tracing tests (app/tracing.py) run rather than skip.
+      - run: pip install numpy scikit-learn pytest httpx "fastapi[standard]==0.115.6" "python-jose[cryptography]" "passlib[bcrypt]" bcrypt==4.0.1 python-multipart opentelemetry-sdk==1.46.1 opentelemetry-exporter-otlp-proto-http==1.46.1 opentelemetry-instrumentation-fastapi==0.67b1
       - run: pytest tests/ -v
 
   deploy-huggingface-space:
