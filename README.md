@@ -24,6 +24,8 @@ after the fix (#7); and JWT authentication (reusing
 exact proven pattern, including a proactive fix for that project's
 known `bcrypt` incompatibility) closing a real gap that an unknown
 third party had already exploited within hours of first deploy (#6).
+An outside red-team (incident #9) then found six problems in ingest,
+labels, request sizes and secrets; all six are fixed and tested.
 The one remaining open item: persistence — the in-memory index still
 won't survive a Space restart, the same architectural gap
 [documented](https://github.com/sugarhillconsultants/log-anomaly-platform/blob/main/docs/incidents.md)
@@ -75,6 +77,22 @@ export LLM_GATEWAY_CLIENT_SECRET=...                 # RAG_PLATFORM_SECRET from 
 ```
 
 Without these, `/ask` returns 503 and everything else works as before.
+
+### Ingest rules and required secrets
+
+Since incident #9 (fixes for six red-team findings):
+
+- **Both secrets are required.** The service refuses to start unless `JWT_SECRET_KEY` and
+  `DEMO_PASSWORD` are set; on Hugging Face, add them under the Space's Settings, Variables
+  and secrets. For local development only, `RAG_ALLOW_DEV_DEFAULTS=1` uses the old
+  built-in values.
+- **Labels are `U`, `S` or `TS`,** any case. A document sent without one is `TS`, matching
+  how answer generation already treats a missing label.
+- **Replacing a document is explicit.** Re-ingesting an existing `source_id` needs
+  `"replace": true`, from the user who ingested it, and removes every chunk of the old
+  version. Lowering its label also needs `"declassify": true`. Replacements are logged.
+- **Request sizes are bounded** (for example `max_tokens` ≤ 2048, `top_k` ≤ 50); larger
+  requests get a 422.
 
 ### Tracing `/ask` (optional)
 

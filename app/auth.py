@@ -23,7 +23,17 @@ from passlib.context import CryptContext
 from pydantic import BaseModel
 import os
 
-SECRET_KEY = os.environ.get("JWT_SECRET_KEY", "CHANGE_ME_dev_only_secret_key")
+# Both secrets are required (red-team incident #18, finding 6): with either unset, the service
+# used to start with values published in this file, so anyone could log in or forge a token.
+# RAG_ALLOW_DEV_DEFAULTS=1 brings the old defaults back for local development only.
+_DEV_DEFAULTS = os.environ.get("RAG_ALLOW_DEV_DEFAULTS") == "1"
+SECRET_KEY = os.environ.get("JWT_SECRET_KEY") or ("CHANGE_ME_dev_only_secret_key" if _DEV_DEFAULTS else None)
+_DEMO_PASSWORD = os.environ.get("DEMO_PASSWORD") or ("changeme123" if _DEV_DEFAULTS else None)
+if not SECRET_KEY or not _DEMO_PASSWORD:
+    raise RuntimeError(
+        "JWT_SECRET_KEY and DEMO_PASSWORD must both be set (on Hugging Face: Space settings, "
+        "Variables and secrets). For local development only, set RAG_ALLOW_DEV_DEFAULTS=1."
+    )
 ALGORITHM = "HS256"
 ACCESS_TOKEN_EXPIRE_MINUTES = 30
 
@@ -33,7 +43,7 @@ oauth2_scheme = OAuth2PasswordBearer(tokenUrl="token")
 _FAKE_USERS_DB = {
     "analyst": {
         "username": "analyst",
-        "hashed_password": pwd_context.hash(os.environ.get("DEMO_PASSWORD", "changeme123")),
+        "hashed_password": pwd_context.hash(_DEMO_PASSWORD),
     }
 }
 
@@ -70,7 +80,7 @@ async def get_current_user(token: str = Depends(oauth2_scheme)) -> str:
     try:
         payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
         username: str = payload.get("sub")
-        if username is None:
+        if username is None or username not in _FAKE_USERS_DB:  # a validly signed token must still name a user
             raise credentials_exception
     except JWTError:
         raise credentials_exception

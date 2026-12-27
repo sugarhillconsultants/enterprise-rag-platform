@@ -162,6 +162,23 @@ lesson matches Log Anomaly Detection Platform's `bcrypt` incident: an
 open-ended `>=` on a framework is a deploy-time surprise waiting for a
 release.
 
+## 9. Six findings from an outside red-team, fixed
+
+[ai-redteam-platform](https://github.com/sugarhillconsultants/ai-redteam-platform) attacked this service through its real endpoints (its incident #18), with the code pinned at `0b45495`. It found six problems, none needing an AI model to show, and a check for each. All six reproduced; after these fixes, none do.
+
+| # | Finding | Fix |
+|---|---|---|
+| 1 | A missing label at `/ingest` defaulted to `U`, while answer generation treats a missing label as `TS`. Re-ingesting a TS document without restating its label silently made it U, and its text lost the self-hosted-only pin. | A missing label is `TS` at ingest too: it fails closed in both places. |
+| 2 | Any user could replace any document and its label by reusing its `source_id`, with no record of the change. | Replacing a document needs `"replace": true` and must come from the user who ingested it (403 otherwise). Lowering its label also needs `"declassify": true` (409 otherwise). Every replacement is logged with the version and both labels. |
+| 3 | Re-ingesting a shorter version left the old version's later chunks in the index, still searchable. | A replacement removes every chunk of the old version first. |
+| 4 | Labels were free text: `"ts"` and `"Top Secret"` were stored as written. | Labels are `U`, `S` or `TS`, any case, stored in capitals; anything else is refused (422). `source_id` can no longer contain the `::` that chunk ids use. |
+| 5 | `top_k`, `candidates_before_rerank` and `max_tokens` had no upper limit; `max_tokens` of ten million reached the gateway. | Bounded: `/query` `top_k` ≤ 50 and candidates ≤ 200, `/ask` `top_k` ≤ 20 and `max_tokens` ≤ 2048, `/eval` k ≤ 50, query ≤ 2,000 characters, document ≤ 200,000. |
+| 6 | With `JWT_SECRET_KEY` or `DEMO_PASSWORD` unset, the service started with values published in its source; and a validly signed token was accepted for any user name. | The service refuses to start unless both are set (`RAG_ALLOW_DEV_DEFAULTS=1` brings the old defaults back for local development only), and a token must name a known user. |
+
+`tests/test_hardening.py` covers each fix through the endpoints, including what the red-team harness couldn't: a second user trying to replace a document, and startup without each secret. The existing tests now set throwaway secrets (`tests/conftest.py`) and reset the new document registry.
+
+**Behavior changes for callers:** a document ingested without a label is now TS; re-ingesting an existing `source_id` now needs `"replace": true`; and out-of-range sizes and unknown labels are refused instead of accepted. Persistence is still open (incident #6), so the registry, like the index, resets on restart.
+
 ## What's confirmed, and what's still genuinely open
 
 Every finding in incidents #1-4 came from code that runs without

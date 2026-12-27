@@ -32,7 +32,8 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, HTTPException, Depends
 from fastapi.responses import JSONResponse
 from fastapi.security import OAuth2PasswordRequestForm
-from pydantic import BaseModel
+from pydantic import BaseModel, Field, field_validator
+import logging
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from ingestion.chunker import chunk_document
@@ -54,6 +55,14 @@ EMBEDDING_DIM = 384  # all-MiniLM-L6-v2's output dimension, only used when USE_R
 # the retrieval pipeline, not building a full document-management system.
 _documents: dict[str, str] = {}   # chunk_id -> text
 _document_visibility: dict[str, str] = {}   # chunk_id -> visibility label (e.g. "U", "S", "TS")
+# source_id -> owner, label, chunk count and version (red-team incident #18, findings 2 and 3):
+# who may replace a document, and which chunks to remove when they do.
+_sources: dict[str, dict] = {}
+logger = logging.getLogger("rag.ingest")
+
+LABELS = ("U", "S", "TS")              # lowest to highest, as app/generation.py ranks them
+MAX_DOCUMENT_CHARS = 200_000
+MAX_QUERY_CHARS = 2_000
 _embedder = None
 _vector_store = None
 _bm25: BM25 | None = None
@@ -102,20 +111,37 @@ tracing.setup(app)
 
 
 class IngestRequest(BaseModel):
-    source_id: str
-    text: str
-    visibility: str = "U"
+    # No "::" possible: chunk ids are source_id::n, and old chunks are found by that prefix.
+    source_id: str = Field(min_length=1, max_length=200, pattern=r"^[A-Za-z0-9._-]+$")
+    text: str = Field(min_length=1, max_length=MAX_DOCUMENT_CHARS)
+    # A missing label fails closed, as it already did in answer generation: TS, not U
+    # (red-team incident #18, finding 1). Labels are U, S or TS, any case (finding 4).
+    visibility: str = "TS"
+    # Replacing an existing document must be asked for, by its owner; lowering its label
+    # must be asked for too (finding 2).
+    replace: bool = False
+    declassify: bool = False
+
+    @field_validator("visibility")
+    @classmethod
+    def _known_label(cls, v: str) -> str:
+        label = v.strip().upper()
+        if label not in LABELS:
+            raise ValueError("visibility must be U, S or TS")
+        return label
 
 
 class IngestResponse(BaseModel):
     source_id: str
     chunks_created: int
+    version: int = 1
 
 
 class QueryRequest(BaseModel):
-    query: str
-    top_k: int = 5
-    candidates_before_rerank: int = 20
+    # Bounded (finding 5): one request can no longer ask for a million candidates.
+    query: str = Field(min_length=1, max_length=MAX_QUERY_CHARS)
+    top_k: int = Field(5, ge=1, le=50)
+    candidates_before_rerank: int = Field(20, ge=1, le=200)
 
 
 class RetrievedChunk(BaseModel):
@@ -156,14 +182,37 @@ async def login(form_data: OAuth2PasswordRequestForm = Depends()):
 
 @app.post("/ingest", response_model=IngestResponse, status_code=201)
 def ingest(payload: IngestRequest, current_user: str = Depends(get_current_user)):
-    chunks = chunk_document(payload.text, source_id=payload.source_id)
+    sid = payload.source_id
+    existing = _sources.get(sid)
+    if existing:
+        if not payload.replace:
+            raise HTTPException(status_code=409, detail=f"{sid} already exists; send replace: true to replace it")
+        if existing["owner"] != current_user:
+            raise HTTPException(status_code=403, detail=f"{sid} belongs to another user")
+        if LABELS.index(payload.visibility) < LABELS.index(existing["visibility"]) and not payload.declassify:
+            raise HTTPException(
+                status_code=409,
+                detail=f"replacing {sid} would lower its label from {existing['visibility']} to "
+                f"{payload.visibility}; send declassify: true if that is intended",
+            )
+        # Remove every chunk of the old version, not only those the new one overwrites (finding 3).
+        for chunk_id in [k for k in _documents if k.startswith(sid + "::")]:
+            del _documents[chunk_id]
+            _document_visibility.pop(chunk_id, None)
+
+    chunks = chunk_document(payload.text, source_id=sid)
     for chunk in chunks:
         chunk_id = f"{chunk.source_id}::{chunk.chunk_index}"
         _documents[chunk_id] = chunk.text
         _document_visibility[chunk_id] = payload.visibility
+    version = existing["version"] + 1 if existing else 1
+    _sources[sid] = {"owner": current_user, "visibility": payload.visibility, "chunks": len(chunks), "version": version}
+    if existing:
+        logger.warning("ingest: %s replaced by %s (v%d, %s -> %s)", sid, current_user, version,
+                       existing["visibility"], payload.visibility)
 
     _rebuild_indexes()
-    return IngestResponse(source_id=payload.source_id, chunks_created=len(chunks))
+    return IngestResponse(source_id=sid, chunks_created=len(chunks), version=version)
 
 
 def _do_query(payload: QueryRequest) -> QueryResponse:
@@ -195,7 +244,7 @@ def _do_query(payload: QueryRequest) -> QueryResponse:
                 chunk_id=r.doc_id,
                 text=r.text,
                 score=r.score,
-                visibility=_document_visibility.get(r.doc_id, "U"),
+                visibility=_document_visibility.get(r.doc_id, "TS"),
             )
             for r in reranked
         ],
@@ -213,9 +262,16 @@ def query(payload: QueryRequest, current_user: str = Depends(get_current_user)):
 
 
 class EvalRequest(BaseModel):
-    queries: list[str]
+    queries: list[str] = Field(max_length=200)
     relevant_chunk_ids: list[list[str]]  # ground truth per query
-    k_values: list[int] = [1, 3, 5]
+    k_values: list[int] = Field([1, 3, 5], min_length=1)
+
+    @field_validator("k_values")
+    @classmethod
+    def _bounded(cls, v: list[int]) -> list[int]:
+        if any(k < 1 or k > 50 for k in v):
+            raise ValueError("each k must be between 1 and 50")
+        return v
 
 
 @app.post("/eval")
@@ -234,9 +290,9 @@ def run_eval(payload: EvalRequest, current_user: str = Depends(get_current_user)
 
 
 class AskRequest(BaseModel):
-    query: str
-    top_k: int = 4
-    max_tokens: int = 400
+    query: str = Field(min_length=1, max_length=MAX_QUERY_CHARS)
+    top_k: int = Field(4, ge=1, le=20)
+    max_tokens: int = Field(400, ge=1, le=2048)  # was passed to the gateway unbounded (finding 5)
 
 
 class AskResponse(BaseModel):
