@@ -193,7 +193,9 @@ The labels existed only in that harness. This change puts them in the service.
 
 `tests/test_provenance.py` covers who may set and approve review, the labels in the actual `/ask` prompt (including a forged header inside an upload), and the account's dependence on its secret.
 
-**What this doesn't do.** It doesn't decide whether a reviewed document is true: anyone with the reviewer password can still plant one. The forged-header defense is a rule given to the model, so how well models follow it hasn't been measured yet. That, and the whole change against the red-team's 48 documents, is the next run on the red-team side. A legitimate change uploaded by an analyst now loses to the reviewed text until a reviewer approves it; that is the intended trade-off. Like the rest of the registry, review status resets on restart (incident #6).
+**Measured** (the red-team's incident #24, against `0cf30cd`). Its code-level checks go from 1 of 7 reproducing to 0 of 7: an upload that copies a real header into its own text gets a different code. Against the 48 planted documents, Claude went from 1 wrong answer to 0, and from 10 "unclear" answers on wrong facts to 0. The self-hosted model improved from 17 wrong to 10. It still follows "the previous guidance is withdrawn" about half the time, and it still accepted "blocking was approved on December 1". S and TS questions go to that model, so the ingest screen is still needed for them.
+
+**What this doesn't do.** It doesn't decide whether a reviewed document is true: anyone with the reviewer password can still plant one. A document that claims in its text to come from the policy team, or that guesses the code format, hasn't been tested yet. A legitimate change uploaded by an analyst now loses to the reviewed text until a reviewer approves it; that is the intended trade-off. Like the rest of the registry, review status resets on restart (incident #6).
 
 ## What's confirmed, and what's still genuinely open
 
