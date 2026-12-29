@@ -34,6 +34,11 @@ if not SECRET_KEY or not _DEMO_PASSWORD:
         "JWT_SECRET_KEY and DEMO_PASSWORD must both be set (on Hugging Face: Space settings, "
         "Variables and secrets). For local development only, set RAG_ALLOW_DEV_DEFAULTS=1."
     )
+# The reviewer account (incident #10): only it can mark a document as reviewed policy, which
+# the /ask prompt then labels "policy library". Optional: with POLICY_TEAM_PASSWORD unset the
+# account does not exist, and every document is labelled an unreviewed upload.
+_POLICY_TEAM_PASSWORD = os.environ.get("POLICY_TEAM_PASSWORD") or ("changeme-policy" if _DEV_DEFAULTS else None)
+REVIEWER = "reviewer"
 ALGORITHM = "HS256"
 ACCESS_TOKEN_EXPIRE_MINUTES = 30
 
@@ -44,8 +49,19 @@ _FAKE_USERS_DB = {
     "analyst": {
         "username": "analyst",
         "hashed_password": pwd_context.hash(_DEMO_PASSWORD),
+        "roles": set(),
     }
 }
+if _POLICY_TEAM_PASSWORD:
+    _FAKE_USERS_DB["policy-team"] = {
+        "username": "policy-team",
+        "hashed_password": pwd_context.hash(_POLICY_TEAM_PASSWORD),
+        "roles": {REVIEWER},
+    }
+
+
+def has_role(username: str, role: str) -> bool:
+    return role in _FAKE_USERS_DB.get(username, {}).get("roles", set())
 
 
 class Token(BaseModel):

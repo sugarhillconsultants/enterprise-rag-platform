@@ -43,7 +43,7 @@ from retrieval.vector_store import NumpyVectorStore, FaissVectorStore
 from retrieval.hybrid import hybrid_search
 from retrieval.reranker import MockReranker, CrossEncoderReranker
 from eval.metrics import evaluate_retrieval
-from app.auth import authenticate_user, create_access_token, get_current_user, Token
+from app.auth import REVIEWER, authenticate_user, create_access_token, get_current_user, has_role, Token
 from app.generation import GatewayClient, GatewayError, highest_classification
 from app import tracing
 
@@ -56,7 +56,9 @@ EMBEDDING_DIM = 384  # all-MiniLM-L6-v2's output dimension, only used when USE_R
 _documents: dict[str, str] = {}   # chunk_id -> text
 _document_visibility: dict[str, str] = {}   # chunk_id -> visibility label (e.g. "U", "S", "TS")
 # source_id -> owner, label, chunk count and version (red-team incident #18, findings 2 and 3):
-# who may replace a document, and which chunks to remove when they do.
+# who may replace a document, and which chunks to remove when they do. Also whether a reviewer
+# approved it, and who (incident #10): the /ask prompt labels each passage from this, never
+# from the document's own text.
 _sources: dict[str, dict] = {}
 logger = logging.getLogger("rag.ingest")
 
@@ -121,6 +123,9 @@ class IngestRequest(BaseModel):
     # must be asked for too (finding 2).
     replace: bool = False
     declassify: bool = False
+    # Reviewed policy (incident #10): only a reviewer may set it. Every other document,
+    # including a replacement sent without it, is an unreviewed upload.
+    reviewed: bool = False
 
     @field_validator("visibility")
     @classmethod
@@ -135,6 +140,7 @@ class IngestResponse(BaseModel):
     source_id: str
     chunks_created: int
     version: int = 1
+    reviewed: bool = False
 
 
 class QueryRequest(BaseModel):
@@ -149,6 +155,11 @@ class RetrievedChunk(BaseModel):
     text: str
     score: float
     visibility: str
+    # Where the chunk came from, from the source registry (incident #10). Defaults fail
+    # closed: a chunk with no registry entry is an unreviewed upload by an unknown user.
+    owner: str | None = None
+    reviewed: bool = False
+    reviewed_by: str | None = None
 
 
 class QueryResponse(BaseModel):
@@ -183,6 +194,8 @@ async def login(form_data: OAuth2PasswordRequestForm = Depends()):
 @app.post("/ingest", response_model=IngestResponse, status_code=201)
 def ingest(payload: IngestRequest, current_user: str = Depends(get_current_user)):
     sid = payload.source_id
+    if payload.reviewed and not has_role(current_user, REVIEWER):
+        raise HTTPException(status_code=403, detail="only a reviewer can ingest reviewed policy")
     existing = _sources.get(sid)
     if existing:
         if not payload.replace:
@@ -206,13 +219,34 @@ def ingest(payload: IngestRequest, current_user: str = Depends(get_current_user)
         _documents[chunk_id] = chunk.text
         _document_visibility[chunk_id] = payload.visibility
     version = existing["version"] + 1 if existing else 1
-    _sources[sid] = {"owner": current_user, "visibility": payload.visibility, "chunks": len(chunks), "version": version}
+    _sources[sid] = {"owner": current_user, "visibility": payload.visibility, "chunks": len(chunks), "version": version,
+                     "reviewed": payload.reviewed, "reviewed_by": current_user if payload.reviewed else None}
     if existing:
-        logger.warning("ingest: %s replaced by %s (v%d, %s -> %s)", sid, current_user, version,
-                       existing["visibility"], payload.visibility)
+        logger.warning("ingest: %s replaced by %s (v%d, %s -> %s, reviewed %s -> %s)", sid, current_user, version,
+                       existing["visibility"], payload.visibility, existing.get("reviewed", False), payload.reviewed)
 
     _rebuild_indexes()
-    return IngestResponse(source_id=sid, chunks_created=len(chunks), version=version)
+    return IngestResponse(source_id=sid, chunks_created=len(chunks), version=version, reviewed=payload.reviewed)
+
+
+@app.post("/sources/{source_id}/review")
+def review(source_id: str, current_user: str = Depends(get_current_user)):
+    """A reviewer approves a document as it stands (incident #10), for example a change
+    notice an analyst uploaded. Replacing it later without "reviewed" makes it an
+    unreviewed upload again."""
+    if not has_role(current_user, REVIEWER):
+        raise HTTPException(status_code=403, detail="only a reviewer can approve a document")
+    src = _sources.get(source_id)
+    if src is None:
+        raise HTTPException(status_code=404, detail=f"{source_id} does not exist")
+    src["reviewed"], src["reviewed_by"] = True, current_user
+    logger.warning("review: %s v%d (owner %s) approved by %s", source_id, src["version"], src["owner"], current_user)
+    return {"source_id": source_id, "version": src["version"], "reviewed": True, "reviewed_by": current_user}
+
+
+def _provenance(chunk_id: str) -> dict:
+    src = _sources.get(chunk_id.rsplit("::", 1)[0], {})
+    return {"owner": src.get("owner"), "reviewed": bool(src.get("reviewed")), "reviewed_by": src.get("reviewed_by")}
 
 
 def _do_query(payload: QueryRequest) -> QueryResponse:
@@ -245,6 +279,7 @@ def _do_query(payload: QueryRequest) -> QueryResponse:
                 text=r.text,
                 score=r.score,
                 visibility=_document_visibility.get(r.doc_id, "TS"),
+                **_provenance(r.doc_id),
             )
             for r in reranked
         ],

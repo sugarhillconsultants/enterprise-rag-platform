@@ -94,6 +94,18 @@ Since incident #9 (fixes for six red-team findings):
 - **Request sizes are bounded** (for example `max_tokens` ≤ 2048, `top_k` ≤ 50); larger
   requests get a 422.
 
+Since incident #10 (source labels):
+
+- **Reviewed policy versus uploads.** Only the `policy-team` account (reviewer role) can
+  ingest with `"reviewed": true` or approve an existing document with
+  `POST /sources/{source_id}/review`. It exists only when the optional `POLICY_TEAM_PASSWORD`
+  secret is set; without it, every document is an unreviewed upload. Replacing a document
+  without `"reviewed": true` makes it an upload again.
+- **The `/ask` prompt says where each passage came from**, from the server's registry:
+  "policy library, reviewed by …" or "user upload by …, not reviewed". The model is told to
+  prefer the library when the two conflict. Every header ends with a random per-request code,
+  so a document can't forge one.
+
 ### Tracing `/ask` (optional)
 
 With the OpenTelemetry packages installed (in `app/requirements.txt`) and

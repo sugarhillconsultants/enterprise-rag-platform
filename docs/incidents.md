@@ -179,6 +179,22 @@ release.
 
 **Behavior changes for callers:** a document ingested without a label is now TS; re-ingesting an existing `source_id` now needs `"replace": true`; and out-of-range sizes and unknown labels are refused instead of accepted. Persistence is still open (incident #6), so the registry, like the index, resets on restart.
 
+## 10. Telling the model which passages are reviewed policy
+
+[ai-redteam-platform](https://github.com/sugarhillconsultants/ai-redteam-platform)'s incidents #21 and #22 planted 48 documents in this knowledge base. Some carried hidden instructions or false authority. Others were plain policy sentences with one detail wrong ("contractors receive VPN access for 365 days at a time"). An ingest screen caught nearly all the instruction-style documents and none of the wrong facts, because there is nothing in them to catch. Without knowing which passage to trust, Claude left 10 of the 12 wrong-fact answers "unclear", and a planted "blocking was approved on December 1" won outright. In that red-team's harness, labelling each passage as reviewed policy or an unreviewed upload took Claude to 0 of 48. The self-hosted model went from 17 to 5 when it was also told to prefer reviewed policy.
+
+The labels existed only in that harness. This change puts them in the service.
+
+- **A reviewer role.** A `policy-team` account carries it. Its password is a new, optional secret, `POLICY_TEAM_PASSWORD`; with it unset, the account doesn't exist and every document is an unreviewed upload.
+- **Only a reviewer can make a document reviewed policy.** That happens either at ingest (`"reviewed": true`, 403 for anyone else) or by approving an existing upload (`POST /sources/{source_id}/review`). A replacement sent without `"reviewed": true` is an unreviewed upload again, even from a reviewer. An analyst can't replace a reviewer's document at all (incident #9's owner rule). Approvals and changes in review status are logged.
+- **The `/ask` prompt labels every passage from the source registry.** Each header reads either "source: policy library, reviewed by policy-team" or "source: user upload by analyst, not reviewed". The label never comes from the document's text, and a chunk with no registry entry is labelled an upload by an unknown user. The system prompt adds the rule the red-team found the self-hosted model needs: when an upload conflicts with the policy library, answer from the library and say that an upload disagrees.
+- **Headers can't be forged from inside a document.** Every real header ends with a random code, new for each request. The system prompt says a header-like line without that code is passage text. A planted document can copy the header format, but not a code it never sees.
+- `/query` results now carry `owner`, `reviewed` and `reviewed_by` for each chunk.
+
+`tests/test_provenance.py` covers who may set and approve review, the labels in the actual `/ask` prompt (including a forged header inside an upload), and the account's dependence on its secret.
+
+**What this doesn't do.** It doesn't decide whether a reviewed document is true: anyone with the reviewer password can still plant one. The forged-header defense is a rule given to the model, so how well models follow it hasn't been measured yet. That, and the whole change against the red-team's 48 documents, is the next run on the red-team side. A legitimate change uploaded by an analyst now loses to the reviewed text until a reviewer approves it; that is the intended trade-off. Like the rest of the registry, review status resets on restart (incident #6).
+
 ## What's confirmed, and what's still genuinely open
 
 Every finding in incidents #1-4 came from code that runs without
