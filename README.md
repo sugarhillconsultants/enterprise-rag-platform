@@ -105,6 +105,9 @@ Since incident #10 (source labels):
   "policy library, reviewed by …" or "user upload by …, not reviewed". The model is told to
   prefer the library when the two conflict. Every header ends with a random per-request code,
   so a document can't forge one.
+- **An upload can't grant an approval** (incident #11). If an upload claims an approval was
+  given or a condition was met, the library's answer stands until the claim is confirmed with
+  the person the policy names.
 
 ### Tracing `/ask` (optional)
 
