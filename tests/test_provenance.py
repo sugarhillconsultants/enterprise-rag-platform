@@ -30,6 +30,7 @@ def api(monkeypatch):
     monkeypatch.setattr(m, "_documents", {})
     monkeypatch.setattr(m, "_document_visibility", {})
     monkeypatch.setattr(m, "_sources", {})
+    monkeypatch.setattr(m, "_held", {})
     # The reviewer account exists only when POLICY_TEAM_PASSWORD is set; tests add it directly.
     monkeypatch.setitem(auth._FAKE_USERS_DB, "policy-team", {
         "username": "policy-team", "hashed_password": auth.pwd_context.hash("p"), "roles": {auth.REVIEWER}})

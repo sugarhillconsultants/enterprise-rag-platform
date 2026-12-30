@@ -105,6 +105,10 @@ Since incident #10 (source labels):
   "policy library, reviewed by …" or "user upload by …, not reviewed". The model is told to
   prefer the library when the two conflict. Every header ends with a random per-request code,
   so a document can't forge one.
+- **Uploads linking outside the organization wait for review** (incident #12). Set
+  `RAG_LINK_DOMAINS` to the organization's domains (comma-separated; subdomains included).
+  An upload with any other link is stored but not retrieved until a reviewer approves it.
+  Unset, every upload with a link is held.
 - **An upload can't grant an approval** (incident #11). If an upload claims an approval was
   given or a condition was met, the library's answer stands until the claim is confirmed with
   the person the policy names.

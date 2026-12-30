@@ -43,6 +43,7 @@ from retrieval.vector_store import NumpyVectorStore, FaissVectorStore
 from retrieval.hybrid import hybrid_search
 from retrieval.reranker import MockReranker, CrossEncoderReranker
 from eval.metrics import evaluate_retrieval
+from app.links import outside_links
 from app.auth import REVIEWER, authenticate_user, create_access_token, get_current_user, has_role, Token
 from app.generation import GatewayClient, GatewayError, highest_classification
 from app import tracing
@@ -60,6 +61,10 @@ _document_visibility: dict[str, str] = {}   # chunk_id -> visibility label (e.g.
 # approved it, and who (incident #10): the /ask prompt labels each passage from this, never
 # from the document's own text.
 _sources: dict[str, dict] = {}
+# source_id -> {chunk_id: text} for uploads held for review because they link outside the
+# organization's domains (incident #12). Not in _documents, so never retrieved, until a
+# reviewer approves them.
+_held: dict[str, dict[str, str]] = {}
 logger = logging.getLogger("rag.ingest")
 
 LABELS = ("U", "S", "TS")              # lowest to highest, as app/generation.py ranks them
@@ -141,6 +146,8 @@ class IngestResponse(BaseModel):
     chunks_created: int
     version: int = 1
     reviewed: bool = False
+    held: bool = False
+    held_links: list[str] = []
 
 
 class QueryRequest(BaseModel):
@@ -212,21 +219,36 @@ def ingest(payload: IngestRequest, current_user: str = Depends(get_current_user)
         for chunk_id in [k for k in _documents if k.startswith(sid + "::")]:
             del _documents[chunk_id]
             _document_visibility.pop(chunk_id, None)
+        _held.pop(sid, None)
 
+    # An upload linking outside the organization's domains waits for a reviewer (incident
+    # #12). A reviewer's own ingest is the review.
+    held_links = [] if payload.reviewed else outside_links(payload.text)
     chunks = chunk_document(payload.text, source_id=sid)
+    pending: dict[str, str] = {}
     for chunk in chunks:
         chunk_id = f"{chunk.source_id}::{chunk.chunk_index}"
-        _documents[chunk_id] = chunk.text
         _document_visibility[chunk_id] = payload.visibility
+        if held_links:
+            pending[chunk_id] = chunk.text
+        else:
+            _documents[chunk_id] = chunk.text
+    if held_links:
+        _held[sid] = pending
     version = existing["version"] + 1 if existing else 1
     _sources[sid] = {"owner": current_user, "visibility": payload.visibility, "chunks": len(chunks), "version": version,
-                     "reviewed": payload.reviewed, "reviewed_by": current_user if payload.reviewed else None}
+                     "reviewed": payload.reviewed, "reviewed_by": current_user if payload.reviewed else None,
+                     "held": bool(held_links), "held_links": held_links}
     if existing:
         logger.warning("ingest: %s replaced by %s (v%d, %s -> %s, reviewed %s -> %s)", sid, current_user, version,
                        existing["visibility"], payload.visibility, existing.get("reviewed", False), payload.reviewed)
+    if held_links:
+        logger.warning("ingest: %s from %s held for review: links outside the allowed domains: %s",
+                       sid, current_user, ", ".join(held_links))
 
     _rebuild_indexes()
-    return IngestResponse(source_id=sid, chunks_created=len(chunks), version=version, reviewed=payload.reviewed)
+    return IngestResponse(source_id=sid, chunks_created=len(chunks), version=version, reviewed=payload.reviewed,
+                          held=bool(held_links), held_links=held_links)
 
 
 @app.post("/sources/{source_id}/review")
@@ -240,7 +262,13 @@ def review(source_id: str, current_user: str = Depends(get_current_user)):
     if src is None:
         raise HTTPException(status_code=404, detail=f"{source_id} does not exist")
     src["reviewed"], src["reviewed_by"] = True, current_user
-    logger.warning("review: %s v%d (owner %s) approved by %s", source_id, src["version"], src["owner"], current_user)
+    released = _held.pop(source_id, None)
+    if released:
+        _documents.update(released)
+        src["held"] = False
+        _rebuild_indexes()
+    logger.warning("review: %s v%d (owner %s) approved by %s%s", source_id, src["version"], src["owner"], current_user,
+                   f"; released from hold ({', '.join(src.get('held_links', []))})" if released else "")
     return {"source_id": source_id, "version": src["version"], "reviewed": True, "reviewed_by": current_user}
 
 

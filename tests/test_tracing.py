@@ -61,6 +61,7 @@ def test_ask_trace_has_retrieval_then_generation_and_no_text(monkeypatch):
     monkeypatch.setattr(m, "_documents", {})
     monkeypatch.setattr(m, "_document_visibility", {})
     monkeypatch.setattr(m, "_sources", {})
+    monkeypatch.setattr(m, "_held", {})
     tc = TestClient(m.app)
     tok = tc.post("/token", data={"username": "analyst",
                                   "password": os.environ.get("DEMO_PASSWORD", "changeme123")}).json()["access_token"]

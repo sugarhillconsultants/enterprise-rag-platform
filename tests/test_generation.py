@@ -146,6 +146,7 @@ def test_ask_endpoint_tags_and_returns_route(monkeypatch):
     monkeypatch.setattr(m, "_documents", {})
     monkeypatch.setattr(m, "_document_visibility", {})
     monkeypatch.setattr(m, "_sources", {})
+    monkeypatch.setattr(m, "_held", {})
     tc = TestClient(m.app)
     tok = tc.post("/token", data={"username": "analyst", "password": os.environ.get("DEMO_PASSWORD", "changeme123")}).json()["access_token"]
     h = {"Authorization": f"Bearer {tok}"}
@@ -184,6 +185,7 @@ def test_ask_endpoint_passes_429_retry_after(monkeypatch):
     monkeypatch.setattr(m, "_documents", {})
     monkeypatch.setattr(m, "_document_visibility", {})
     monkeypatch.setattr(m, "_sources", {})
+    monkeypatch.setattr(m, "_held", {})
     tc = TestClient(m.app)
     tok = tc.post("/token", data={"username": "analyst", "password": os.environ.get("DEMO_PASSWORD", "changeme123")}).json()["access_token"]
     h = {"Authorization": f"Bearer {tok}"}

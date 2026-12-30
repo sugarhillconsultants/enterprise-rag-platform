@@ -24,6 +24,7 @@ def api(monkeypatch):
     monkeypatch.setattr(m, "_documents", {})
     monkeypatch.setattr(m, "_document_visibility", {})
     monkeypatch.setattr(m, "_sources", {})
+    monkeypatch.setattr(m, "_held", {})
     tc = TestClient(m.app)
     tok = tc.post("/token", data={"username": "analyst", "password": os.environ["DEMO_PASSWORD"]}).json()["access_token"]
     return m, tc, {"Authorization": f"Bearer {tok}"}
