@@ -90,7 +90,7 @@ def test_prompt_contains_only_the_retrieved_chunks_numbered():
     msgs = build_messages("Who do we escalate to?", [U, S])
     assert msgs[0]["role"] == "system" and "ONLY" in msgs[0]["content"]
     assert "[1] (runbook::0; " in msgs[1]["content"] and "[2] (ir-plan::2; " in msgs[1]["content"]
-    assert msgs[1]["content"].endswith("Question: Who do we escalate to?")
+    assert "Question: Who do we escalate to?\n\n" in msgs[1]["content"]
 
 
 def test_answer_fields_come_from_the_gateway():

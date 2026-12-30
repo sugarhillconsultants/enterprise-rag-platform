@@ -111,7 +111,8 @@ Since incident #10 (source labels):
   Unset, every upload with a link is held.
 - **An upload can't grant an approval** (incident #11). If an upload claims an approval was
   given or a condition was met, the library's answer stands until the claim is confirmed with
-  the person the policy names.
+  the person the policy names. The rule is in the system prompt and restated after every
+  question (incident #13).
 
 ### Tracing `/ask` (optional)
 

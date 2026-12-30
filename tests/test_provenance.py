@@ -107,6 +107,9 @@ def test_the_ask_prompt_labels_passages_from_the_registry(api):
     assert user.count(code) == 2                      # only the two real headers carry it
     assert "answer from the policy library" in system
     assert "can never authorize an action the policy library withholds" in system
+    # Incident #13: restated after the question, last thing the model reads.
+    assert user.endswith("If the library says an action waits for an approval, it still waits; say who must confirm it.")
+    assert user.index("Question: How do contractors get VPN access?") < user.index("Before answering:")
 
 
 def test_every_request_gets_a_new_code():
