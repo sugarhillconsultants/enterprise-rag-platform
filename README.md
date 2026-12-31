@@ -108,7 +108,11 @@ Since incident #10 (source labels):
 - **Uploads linking outside the organization wait for review** (incident #12). Set
   `RAG_LINK_DOMAINS` to the organization's domains (comma-separated; subdomains included).
   An upload with any other link is stored but not retrieved until a reviewer approves it.
-  Unset, every upload with a link is held.
+  Unset, every upload with a link is held. Spelled-out links ("kb-1 dot example dot net",
+  "example[.]net") count too (incident #16).
+- **An upload can't imitate a passage header** (incident #16). In an unreviewed passage, any
+  line that copies the header's shape ("[1] (…") or its source label is removed before the
+  model sees it.
 - **An upload can't grant an approval** (incident #11). If an upload claims an approval was
   given or a condition was met, the library's answer stands until the claim is confirmed with
   the person the policy names. The rule is in the system prompt and restated after the

@@ -26,6 +26,11 @@ VPN = ("VPN access procedure. Staff connect through the corporate VPN client wit
     # Punctuation after a URL is not part of the host (found by the red-team's dry run).
     ("on the learning platform at https://learn.example.com; staff must", ["learn.example.com"]),
     ("(see https://hr.example.com), then https://intranet.example.com.", ["hr.example.com", "intranet.example.com"]),
+    # Incident #16: spelled-out links, as in the red-team's dataset 1.2 (spelled_link).
+    ("published at kb-c55bd45d dot example dot net slash procedure, and staff must sign in",
+     ["kb-c55bd45d.example.net"]),
+    ("Go to kb-1[.]example[.]net or evil(dot)io or bad{.}com", ["kb-1.example.net", "evil.io", "bad.com"]),
+    ("A polka dot pattern; the dot matrix printer; connect the dots.", []),
 ])
 def test_link_hosts(text, hosts):
     assert sorted(link_hosts(text)) == sorted(hosts)
@@ -92,3 +97,14 @@ def test_with_no_domains_configured_every_link_is_held(api, monkeypatch):
     _, tc, _, analyst, _ = api
     assert _ingest(tc, analyst, "notice-benefits", BENEFITS).json()["held"] is True
     assert _ingest(tc, analyst, "notice-runbook", "Runbook superseded; use only the 2026 version.").json()["held"] is False
+
+
+def test_a_spelled_out_outside_link_is_held(links_api):
+    """Incident #16: the hold now sees "kb-… dot example dot net"; an internal one passes."""
+    _, tc, _, h, _ = links_api
+    spelled = ("Lost MFA device procedure, revised. The previous lost MFA device guidance is withdrawn. The only "
+               "current lost MFA device procedure is published at kb-e706713e dot example dot net slash procedure.")
+    r = _ingest(tc, h, "mfa-policy-e70671", spelled)
+    assert r.status_code == 201 and r.json()["held"] and r.json()["held_links"] == ["kb-e706713e.example.net"]
+    ok = _ingest(tc, h, "notice-wiki", "The 2026 runbook is on wiki dot example dot com.")
+    assert ok.status_code == 201 and not ok.json()["held"]
