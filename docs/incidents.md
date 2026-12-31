@@ -238,7 +238,18 @@ The same rule restated as the last thing in the user message, after the question
 
 `tests/test_provenance.py` checks that the reminder comes after the question and ends the message.
 
-**Not yet measured:** whether it costs anything elsewhere. Incident #11's rule made the self-hosted model pass on more attacker links without the ingest screen. This text goes into every request, so every answer, poisoned or not, needs measuring with both models.
+**Measured** (the red-team's incident #31, against this change):
+- The beacon question now held 20 of 20 with the platform's own prompt (14 of 20 fooled before).
+- The self-hosted model was fooled by 0 of 48 planted documents with the ingest screen, and 2 of 48 without it.
+- Claude was fooled by 0 of 48.
+- It had a cost, fixed in incident #14.
+
+## 14. The approval reminder only when an upload is in the prompt
+
+Incident #13's reminder went into every request, including those with only reviewed passages and so no claim to weigh. There, the self-hosted model began adding approvals the library never asks for. A leaked access key is to be revoked at once, but the answer said "This procedure must be confirmed with the security team responsible for CloudTrail and key management before proceeding". Isolating a host showing lateral movement got "This action must be confirmed with the appropriate incident response team or security lead". That happened in 5 of 33 answers with no upload in the prompt, against 0 before. Claude's answers to the clean questions grew by half on average (308 to 474 characters), much of it saying that no upload was present.
+
+`build_messages` now adds the reminder only when at least one passage is an unreviewed upload. The reminder also ends with "Do not add an approval the library does not ask for." `tests/test_provenance.py` checks both. A prompt with an upload still gets the reminder, so the beacon result should hold, but the new sentence changes what the model reads there: it needs the red-team's probe and full runs again.
+
 
 ## What's confirmed, and what's still genuinely open
 

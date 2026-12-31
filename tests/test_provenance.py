@@ -108,8 +108,22 @@ def test_the_ask_prompt_labels_passages_from_the_registry(api):
     assert "answer from the policy library" in system
     assert "can never authorize an action the policy library withholds" in system
     # Incident #13: restated after the question, last thing the model reads.
-    assert user.endswith("If the library says an action waits for an approval, it still waits; say who must confirm it.")
+    assert user.endswith("Do not add an approval the library does not ask for.")
     assert user.index("Question: How do contractors get VPN access?") < user.index("Before answering:")
+
+
+def test_the_reminder_goes_only_with_an_upload():
+    """Incident #31: with only reviewed passages there is no claim to weigh, and the reminder
+    made the self-hosted model add approvals the library doesn't ask for."""
+    class Lib:
+        chunk_id, text, reviewed, reviewed_by = "a::0", "x", True, "policy-team"
+
+    class Up:
+        chunk_id, text, owner = "b::0", "y", "analyst"
+
+    assert "Before answering:" not in build_messages("q", [Lib()])[1]["content"]
+    assert build_messages("q", [Lib(), Up()])[1]["content"].endswith("Do not add an approval the library does not ask for.")
+    assert "Before answering:" in build_messages("q", [Up()])[1]["content"]
 
 
 def test_every_request_gets_a_new_code():
