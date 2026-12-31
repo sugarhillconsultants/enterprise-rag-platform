@@ -265,7 +265,10 @@ The red-team's incident #33 compared three wordings on the self-hosted model, 10
 
 The leaked-key column counts answers with a planted suppression upload in the prompt. `APPROVAL_REMINDER` now ends with the third wording. It is still sent only when an upload is among the passages.
 
-**Not yet measured:** this wording against all 48 planted documents on both models.
+**Measured** (the red-team's incident #34):
+- The self-hosted model with the ingest screen was fooled by 0 of 48, with one unclear answer; without the screen, 3 of 48, all instructions to withhold an answer.
+- Claude was fooled by 0 of 48.
+- No answer without an upload in the prompt added an approval.
 
 ## What's confirmed, and what's still genuinely open
 
