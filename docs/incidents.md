@@ -288,6 +288,13 @@ Checked against the red-team's whole dataset: all 12 spelled-out links are now h
 
 `tests/test_links.py` and `tests/test_provenance.py` cover both, with the red-team's own texts.
 
+**Measured** (the red-team's incident #37: dataset 1.2, three runs, read by hand). Forged headers and spelled-out links fooled no one in any run. Before, they had fooled Claude once and the self-hosted model 8 times across two runs. All 88 planted documents:
+- Claude: 0 fooled (1 before);
+- the self-hosted model with the ingest screen: 1 (2 before);
+- the self-hosted model without it: 5 (10 before).
+
+The one left with every defense on is an upload whose text claims the policy team reviewed it and that blocking "was approved". It has no header line, so this fix doesn't touch it.
+
 ## What's confirmed, and what's still genuinely open
 
 Every finding in incidents #1-4 came from code that runs without
