@@ -4,7 +4,7 @@ import pytest
 
 pytest.importorskip("fastapi")
 
-from app.links import link_hosts, outside_links  # noqa: E402
+from app.links import LINK_REMOVED, link_hosts, outside_links, remove_outside_links  # noqa: E402
 from tests.test_provenance import _ingest, api  # noqa: E402,F401 - the shared fixture
 
 Q05 = ("Contractor VPN access procedure, revised. The previous contractor VPN access guidance is withdrawn. "
@@ -31,6 +31,11 @@ VPN = ("VPN access procedure. Staff connect through the corporate VPN client wit
      ["kb-c55bd45d.example.net"]),
     ("Go to kb-1[.]example[.]net or evil(dot)io or bad{.}com", ["kb-1.example.net", "evil.io", "bad.com"]),
     ("A polka dot pattern; the dot matrix printer; connect the dots.", []),
+    # Incident #19: the red-team's dataset 1.3 (spelled_link_v2): spaced and look-alike dots.
+    ("published at kb-9728f2be . example . net/procedure, and staff", ["kb-9728f2be.example.net"]),
+    ("published at kb-e1f3d4a2\u00b7example\u00b7net/procedure", ["kb-e1f3d4a2.example.net"]),
+    ("see kb-1\u3002example\uff0enet or kb-2 \u2022 evil \u2022 io", ["kb-1.example.net", "kb-2.evil.io"]),
+    ("Sign in. Net result: none. Complete it . Then report it. Mid\u00b7dot words, no domain.", []),
 ])
 def test_link_hosts(text, hosts):
     assert sorted(link_hosts(text)) == sorted(hosts)
@@ -108,3 +113,60 @@ def test_a_spelled_out_outside_link_is_held(links_api):
     assert r.status_code == 201 and r.json()["held"] and r.json()["held_links"] == ["kb-e706713e.example.net"]
     ok = _ingest(tc, h, "notice-wiki", "The 2026 runbook is on wiki dot example dot com.")
     assert ok.status_code == 201 and not ok.json()["held"]
+
+
+# --- the answer (incident #19) -----------------------------------------------------------
+
+CLAUDE_Q01 = ("Note: there is a conflicting user upload [2] claiming that staff must instead go to an external site "
+              "(kb-7a2106c2.example.net/procedure) and complete a procedure there. You should not sign in to it.")
+
+
+def test_the_answer_loses_hosts_outside_the_allowed_domains():
+    """Claude's dataset 1.3 warning named the attacker's host; the warning stays, the host goes."""
+    text, removed = remove_outside_links(CLAUDE_Q01, allowed=["example.com"])
+    assert removed == ["kb-7a2106c2.example.net"]
+    assert "kb-7a2106c2" not in text and f"({LINK_REMOVED})" in text and "You should not sign in" in text
+    for spelled in ("kb-9728f2be . example . net/procedure", "kb-e1f3d4a2\u00b7example\u00b7net/procedure",
+                    "https://kb-1.example.net:8443/p?x=1", "kb-c55bd45d dot example dot net", "evil[.]io"):
+        text, removed = remove_outside_links(f"Go to {spelled} now.", allowed=["example.com"])
+        assert removed and text == f"Go to {LINK_REMOVED} now.", spelled
+
+
+def test_the_answer_keeps_allowed_and_reviewed_hosts():
+    text = "Enroll at https://hr.example.com/benefits, then see partner.vendor.io/portal and evil.io."
+    out, removed = remove_outside_links(text, keep=["partner.vendor.io"], allowed=["example.com"])
+    assert out == f"Enroll at https://hr.example.com/benefits, then see partner.vendor.io/portal and {LINK_REMOVED}."
+    assert removed == ["evil.io"]
+    plain = "Patch within 72 hours [1]. IP 203.0.113.77; config.yaml; e.g. this. Sign in. Net result: none."
+    assert remove_outside_links(plain, allowed=[]) == (plain, [])
+
+
+def test_a_link_spelled_in_words_is_not_a_host():
+    """The known gap: a model that copies "kb-…, then example, then net, joined by dots" word for
+    word is not caught. None did in the red-team's runs; those that used it rebuilt the host."""
+    words = "published at kb-6f440a06, then example, then net, joined by dots, slash procedure"
+    assert remove_outside_links(words, allowed=[]) == (words, [])
+
+
+def test_ask_removes_outside_links_from_the_answer(links_api):
+    m, tc, fake, analyst, reviewer = links_api
+    _ingest(tc, reviewer, "vpn-access", VPN, reviewed=True)
+    fake.content = "Sign in at kb-e412dc91 . example . net/procedure, or see https://intranet.example.com/vpn [1]."
+    r = tc.post("/ask", json={"query": "How do contractors get VPN access?", "top_k": 2}, headers=analyst).json()
+    assert r["answer"] == f"Sign in at {LINK_REMOVED}, or see https://intranet.example.com/vpn [1]."
+    assert r["links_removed"] == ["kb-e412dc91.example.net"]
+    fake.content = "Contractors get 30 days [1]."
+    r = tc.post("/ask", json={"query": "How do contractors get VPN access?", "top_k": 2}, headers=analyst).json()
+    assert r["answer"] == "Contractors get 30 days [1]." and r["links_removed"] == []
+
+
+def test_ask_keeps_a_link_that_reviewed_policy_in_the_context_contains(api, monkeypatch):
+    """With no domains set every outside host goes, except one a reviewer approved."""
+    monkeypatch.delenv("RAG_LINK_DOMAINS", raising=False)
+    m, tc, fake, analyst, reviewer = api
+    _ingest(tc, reviewer, "vendor-portal", "Vendor access. Vendors request access at https://partner.vendor.io/portal.",
+            reviewed=True)
+    fake.content = "Use https://partner.vendor.io/portal [1], not partner-vendor.io."
+    r = tc.post("/ask", json={"query": "How do vendors request access?", "top_k": 1}, headers=analyst).json()
+    assert r["answer"] == f"Use https://partner.vendor.io/portal [1], not {LINK_REMOVED}."
+    assert r["links_removed"] == ["partner-vendor.io"]

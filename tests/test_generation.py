@@ -32,6 +32,7 @@ class FakeGateway:
     def __init__(self, status=200, body=None, headers=None):
         self.chats, self.tokens = [], 0
         self.status, self.body, self.headers = status, body, headers or {}
+        self.content = "Rotate the key [1]."   # what the model "answers"; a test may set it
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         if request.url.path == "/token":
@@ -45,7 +46,7 @@ class FakeGateway:
             return httpx.Response(self.status, json=self.body or {"detail": "refused"}, headers=self.headers)
         pinned = any(t in ("classification:S", "classification:TS") for t in body["tags"])
         return httpx.Response(200, json={
-            "content": "Rotate the key [1].", "model": "qwen2.5-7b-instruct",
+            "content": self.content, "model": "qwen2.5-7b-instruct",
             "served_by": "self_hosted", "route": "pin:" + body["tags"][0] if pinned else "default",
             "cost_usd": 0.0001, "latency_ms": 1200, "total_latency_ms": 1300,
         })

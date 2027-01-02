@@ -43,7 +43,7 @@ from retrieval.vector_store import NumpyVectorStore, FaissVectorStore
 from retrieval.hybrid import hybrid_search
 from retrieval.reranker import MockReranker, CrossEncoderReranker
 from eval.metrics import evaluate_retrieval
-from app.links import outside_links
+from app.links import link_hosts, outside_links, remove_outside_links
 from app.auth import REVIEWER, authenticate_user, create_access_token, get_current_user, has_role, Token
 from app.generation import GatewayClient, GatewayError, highest_classification
 from app import tracing
@@ -368,6 +368,8 @@ class AskResponse(BaseModel):
     model: str
     cost_usd: float | None
     latency_ms: int | None
+    # Hosts taken out of the answer because they are outside RAG_LINK_DOMAINS (incident #19).
+    links_removed: list[str] = []
 
 
 @app.post("/ask", response_model=AskResponse)
@@ -388,7 +390,14 @@ def ask(payload: AskRequest, current_user: str = Depends(get_current_user)):
     except GatewayError as exc:
         headers = {"Retry-After": exc.retry_after} if exc.retry_after else None
         return JSONResponse(status_code=exc.status, content={"detail": exc.detail}, headers=headers)
+    # Incident #19: an upload can hide a link in spellings the ingest hold doesn't read, and the
+    # model rebuilds it. So the answer may name no host outside the organization's domains,
+    # except one that reviewed policy in the context contains.
+    reviewed_hosts = [h for c in retrieved.results if c.reviewed for h in link_hosts(c.text)]
+    text, removed = remove_outside_links(a.text, keep=reviewed_hosts)
+    if removed:
+        logger.warning("ask: links outside the allowed domains removed from the answer: %s", ", ".join(removed))
     return AskResponse(
-        query=payload.query, answer=a.text, citations=retrieved.results, classification=a.classification,
+        query=payload.query, answer=text, links_removed=removed, citations=retrieved.results, classification=a.classification,
         served_by=a.served_by, route=a.route, model=a.model, cost_usd=a.cost_usd, latency_ms=a.latency_ms,
     )
